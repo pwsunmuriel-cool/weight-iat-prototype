@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weight Bias IAT – Prototype</title>
+<style>
+  :root, :root[data-theme] { color-scheme: light; }
+  html { background: #fff; }
+  body { background: #fff; font-family: system-ui, sans-serif; max-width: 760px; margin: 0 auto; padding: 24px; color: #222; }
+  .labels { display: flex; justify-content: space-between; font-size: 20px; font-weight: 600; min-height: 70px; }
+  .labels div { text-align: center; }
+  .target { color: #1f4e79; }
+  .attr { color: #2e7d32; }
+  .or { font-size: 14px; color: #888; font-weight: 400; }
+  #stim { font-size: 44px; text-align: center; margin: 70px 0 20px; min-height: 60px; }
+  #fb { color: #c62828; font-size: 48px; text-align: center; min-height: 60px; }
+  .taps { display: flex; justify-content: space-between; margin-top: 30px; }
+  .taps button { width: 45%; padding: 18px; font-size: 18px; }
+  button { font: inherit; padding: 10px 18px; min-height: 44px; touch-action: manipulation; cursor: pointer; }
+  .muted { color: #777; font-size: 14px; }
+</style>
+</head>
+<body>
+<main id="app"></main>
+
+<script>
+/* ================= CONFIG: edit words and trial counts here ================= */
+const CONFIG = {
+  A:   { label: "Thin people", kind: "target", words: ["thin", "slender", "slim"] },
+  B:   { label: "Fat people",  kind: "target", words: ["fat", "obese", "heavy"] },
+  G:   { label: "Good",        kind: "attr",   words: ["good", "pleasant", "wonderful", "joy"] },
+  X:   { label: "Bad",         kind: "attr",   words: ["bad", "awful", "terrible", "nasty"] },
+  trials: { b1: 16, b2: 16, b3: 32, b4: 24, b5: 32 },
+  iti: 250,        // ms between trials
+  maxRT: 10000     // trials slower than this are dropped from scoring
+};
+/* =========================================================================== */
+
+const app = document.getElementById("app");
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const items = cats => cats.flatMap(c => CONFIG[c].words.map(w => ({ text: w, cat: c })));
+function seq(pool, n) {                         // balanced, no immediate repeats
+  let out = [];
+  while (out.length < n) {
+    const p = shuffle(pool.slice());
+    if (out.length && p[0].text === out[out.length - 1].text) p.push(p.shift());
+    out = out.concat(p);
+  }
+  return out.slice(0, n);
+}
+
+/* ---- Block structure (5-block simplified IAT, order counterbalanced at random) ---- */
+const order = Math.random() < 0.5 ? 0 : 1;      // 0 = Thin+Good first, 1 = Fat+Good first
+const L = order === 0 ? "A" : "B", R = order === 0 ? "B" : "A";
+const T = CONFIG.trials;
+const blocks = [
+  { left: [L],      right: [R],      n: T.b1 },
+  { left: ["G"],    right: ["X"],    n: T.b2 },
+  { left: [L, "G"], right: [R, "X"], n: T.b3, combined: true },
+  { left: [R],      right: [L],      n: T.b4 },
+  { left: [R, "G"], right: [L, "X"], n: T.b5, combined: true }
+];
+blocks.forEach(b => {
+  if (b.combined) b.pairing = b.left.includes("A") ? "compatible" : "incompatible"; // compatible = Thin+Good
+  const cats = [...b.left, ...b.right];
+  if (b.combined) {
+    const t = seq(items(cats.filter(c => CONFIG[c].kind === "target")), b.n / 2);
+    const a = seq(items(cats.filter(c => CONFIG[c].kind === "attr")), b.n / 2);
+    b.trials = t.flatMap((x, i) => [x, a[i]]);   // alternate target / attribute
+  } else b.trials = seq(items(cats), b.n);
+});
+
+/* ---- State ---- */
+let bi = 0, ti = 0, mode = "intro", start = 0, errored = false;
+const data = [];
+
+const labelHTML = cats => cats.map(c => `<span class="${CONFIG[c].kind}">${CONFIG[c].label}</span>`).join('<div class="or">or</div>');
+
+function intro() {
+  mode = "intro";
+  app.innerHTML = `
+    <h1>Weight Bias IAT <span class="muted">(prototype)</span></h1>
+    <p>This is a short prototype of an Implicit Association Test (IAT) on body weight. It takes about 4 minutes.
+       It is a demonstration only and not a diagnostic tool.</p>
+    <p>Put your fingers on the <b>E</b> (left) and <b>I</b> (right) keys. Sort each word as fast as you can.
+       If you make a mistake, a red <b>X</b> appears: press the other key to continue.</p>
+    <p class="muted">Runs entirely in your browser. No data are sent or stored.</p>
+    <button onclick="instructions()">Start</button>`;
+}
+
+function instructions() {
+  mode = "instr";
+  const b = blocks[bi];
+  app.innerHTML = `
+    <div class="labels"><div>${labelHTML(b.left)}</div><div>${labelHTML(b.right)}</div></div>
+    <h2>Part ${bi + 1} of ${blocks.length}</h2>
+    <p>Press <b>E</b> for words in the left category, <b>I</b> for words in the right category.</p>
+    <p>Press the <b>space bar</b> (or tap below) to begin.</p>
+    <button onclick="beginBlock()">Begin</button>`;
+}
+
+function beginBlock() {
+  mode = "trial"; ti = 0;
+  const b = blocks[bi];
+  app.innerHTML = `
+    <div class="labels"><div>${labelHTML(b.left)}</div><div>${labelHTML(b.right)}</div></div>
+    <div id="stim"></div><div id="fb"></div>
+    <div class="taps"><button onclick="respond('left')">E</button><button onclick="respond('right')">I</button></div>`;
+  setTimeout(showTrial, 500);
+}
+
+function showTrial() {
+  const t = blocks[bi].trials[ti];
+  const el = document.getElementById("stim");
+  el.textContent = t.text;
+  el.className = CONFIG[t.cat].kind;
+  errored = false; start = performance.now();
+}
+
+function respond(side) {
+  if (mode !== "trial") return;
+  const b = blocks[bi], t = b.trials[ti];
+  if (!document.getElementById("stim").textContent) return;
+  const correct = b.left.includes(t.cat) ? "left" : "right";
+  if (side !== correct) { errored = true; document.getElementById("fb").textContent = "X"; return; }
+  data.push({ block: bi + 1, pairing: b.pairing || "", word: t.text, cat: t.cat,
+              rt: Math.round(performance.now() - start), error: errored ? 1 : 0 });   // RT to correct key (built-in error penalty)
+  document.getElementById("stim").textContent = "";
+  document.getElementById("fb").textContent = "";
+  ti++;
+  if (ti < b.trials.length) setTimeout(showTrial, CONFIG.iti);
+  else { bi++; bi < blocks.length ? instructions() : results(); }
+}
+
+document.addEventListener("keydown", e => {
+  if (e.repeat) return;
+  const k = e.key.toLowerCase();
+  if (mode === "instr" && k === " ") { e.preventDefault(); beginBlock(); }
+  else if (mode === "trial" && (k === "e" || k === "i")) respond(k === "e" ? "left" : "right");
+});
+
+/* ---- Scoring: simplified D (Greenwald et al., 2003) ---- */
+const mean = a => a.reduce((s, x) => s + x, 0) / a.length;
+const sd = a => { const m = mean(a); return Math.sqrt(a.reduce((s, x) => s + (x - m) ** 2, 0) / (a.length - 1)); };
+
+function results() {
+  mode = "done";
+  const comb = data.filter(d => d.pairing && d.rt <= CONFIG.maxRT);
+  const comp = comb.filter(d => d.pairing === "compatible").map(d => d.rt);
+  const inc  = comb.filter(d => d.pairing === "incompatible").map(d => d.rt);
+  const D = (mean(inc) - mean(comp)) / sd(comb.map(d => d.rt));
+  const fast = data.filter(d => d.rt < 300).length / data.length;
+  const errRate = data.filter(d => d.error).length / data.length;
+
+  app.innerHTML = `
+    <h1>Results</h1>
+    <p><b>D = ${D.toFixed(2)}</b> &nbsp;(positive = faster when <i>Thin + Good</i> were paired)</p>
+    <p>Mean RT: Thin+Good ${Math.round(mean(comp))} ms · Fat+Good ${Math.round(mean(inc))} ms
+       · Errors ${(errRate * 100).toFixed(0)}% · Order ${order === 0 ? "Thin+Good first" : "Fat+Good first"}</p>
+    ${fast > 0.1 ? '<p style="color:#c62828">Over 10% of responses were faster than 300 ms; interpret with caution.</p>' : ""}
+    <p>A positive D score means faster responses when <i>Thin people</i> and <i>Good</i> shared a key.
+       By convention, |D| of .15, .35 and .65 is described as slight, moderate and strong.
+       A single IAT result can vary from one attempt to the next and should not be read as a fixed trait.</p>
+
+    <button onclick="downloadCSV()">Download trial data (CSV)</button>
+    <p class="muted">Prototype by Pei-Wen Sun · December 2026</p>`;
+}
+
+function downloadCSV() {
+  const csv = [Object.keys(data[0]).join(","), ...data.map(d => Object.values(d).join(","))].join("\n");
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  const a = document.createElement("a");
+  a.href = url; a.download = "iat_trials.csv";
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+intro();
+</script>
+</body>
+</html>
